@@ -1,0 +1,13 @@
+{
+  "name": "lit-energy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node lit-energy/server/server.mjs"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "multer": "^2.0.2"
+  }
+}
