@@ -1,2 +1,0 @@
-import {readFile,writeFile} from 'node:fs/promises';
-let html=await readFile('../../LIT-ENERGY.html','utf8');const js=await readFile('../apps/web/src/catalog-guard.js','utf8');const pos=html.lastIndexOf('</script>');const start=html.lastIndexOf('<script>',pos);if(start<0)throw Error('guard script not found');html=html.slice(0,start)+'<script>'+js+'</script>'+html.slice(pos+9);await writeFile('../../LIT-ENERGY.html',html);console.log('Connected frontend to /api/orders when served over HTTP');
