@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LIT ENERGY — админка</title>
+  <style>
+    :root{font:16px system-ui,sans-serif;color:#17130f;background:#f5efe3}
+    body{max-width:1180px;margin:0 auto;padding:24px 16px}
+    h1{margin:0 0 6px}.muted{color:#756b5d}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+    section{background:#fff;border:2px solid #17130f;border-radius:12px;padding:16px;margin:14px 0;box-shadow:4px 4px #17130f}
+    input,select,button{font:inherit;padding:9px 10px;border:1px solid #17130f;border-radius:7px;margin:3px 0;box-sizing:border-box}
+    input,select{width:100%;background:#fff}.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    button{background:#c8f31d;cursor:pointer}.wide{width:100%}
+    .product{border-top:1px solid #d8cebf;padding:14px 0}.variant{background:#f7f2e9;border-radius:9px;padding:10px;margin-top:8px}
+    pre{white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;background:#17130f;color:#f7f2e9;padding:10px;border-radius:8px}
+    .status{min-height:1.4em;color:#756b5d}.pill{display:inline-block;background:#c8f31d;padding:3px 7px;border-radius:99px;font-size:12px}
+  </style>
+</head>
+<body>
+  <h1>LIT ENERGY · админка</h1>
+  <p class="muted">Каталог, вкусы, остатки, фото, заказы, предоплата и спрос.</p>
+  <section>
+    <label>ADMIN_TOKEN <input id="token" type="password" autocomplete="off"></label>
+    <button id="refresh">Обновить данные</button>
+    <div id="status" class="status"></div>
+  </section>
+  <div class="grid">
+    <section><h2>Новая категория</h2>
+      <form id="category-form"><input name="slug" placeholder="slug, например sweets" required><input name="name_ru" placeholder="Название RU" required><input name="name_ua" placeholder="Название UA"><button>Создать категорию</button></form>
+    </section>
+    <section><h2>Новый товар</h2>
+      <form id="product-form"><input name="category_id" placeholder="ID категории" required><input name="name_ru" placeholder="Название RU" required><input name="name_ua" placeholder="Название UA"><div class="row"><input name="base_price_uah" type="number" min="1" placeholder="Цена, грн" required><label><input name="is_hit" type="checkbox" style="width:auto"> Хит</label></div><input name="package_photo_url" placeholder="URL фото упаковки"><input name="atmospheric_photo_url" placeholder="URL атмосферного фото"><button>Создать товар</button></form>
+    </section>
+    <section><h2>Предоплата</h2>
+      <form id="settings-form"><div class="row"><input name="prepay_100_to_600_uah" type="number" min="0" placeholder="100–600 грн" required><input name="prepay_600_to_1200_uah" type="number" min="0" placeholder="600–1200 грн" required></div><input name="prepay_1200_plus_uah" type="number" min="0" placeholder="от 1200 грн" required><button>Сохранить правила</button></form>
+    </section>
+  </div>
+  <section><h2>Каталог</h2><div id="catalog">Нажмите «Обновить данные».</div></section>
+  <div class="grid"><section><h2>Заказы</h2><pre id="orders">—</pre></section><section><h2>Спрос</h2><pre id="analytics">—</pre></section></div>
+  <script>
+    const $=s=>document.querySelector(s), token=()=>$('#token').value||sessionStorage.getItem('admin-token')||'';
+    $('#token').value=sessionStorage.getItem('admin-token')||'';
+    $('#token').onchange=()=>sessionStorage.setItem('admin-token',$('#token').value);
+    const status=(text,bad=false)=>{ $('#status').textContent=text; $('#status').style.color=bad?'#b42318':'#756b5d'; };
+    const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    async function api(path,options={}){const response=await fetch(path,{...options,headers:{'Content-Type':'application/json','X-Admin-Token':token(),...(options.headers||{})}});const body=await response.json();if(!response.ok)throw Error(body.detail||'Ошибка запроса');return body;}
+    function formObject(form){const data=Object.fromEntries(new FormData(form));if(form===$('#product-form'))data.is_hit=form.is_hit.checked;for(const key of ['base_price_uah','prepay_100_to_600_uah','prepay_600_to_1200_uah','prepay_1200_plus_uah'])if(key in data)data[key]=Number(data[key]);return data;}
+    function renderCatalog(rows){
+      $('#catalog').innerHTML=rows.map(product=>`<div class="product"><h3>${esc(product.name)} <span class="pill">ID: ${esc(product.id)}</span></h3><div class="muted">${esc(product.category)} · от ${product.base_price_uah} грн</div>${product.variants.map(v=>`<div class="variant" data-variant="${v.id}" data-product="${product.id}"><b>${esc(v.name)}</b> · ID: ${esc(v.id)}<div class="row"><input data-name value="${esc(v.name)}" placeholder="Вкус"><input data-price type="number" min="1" value="${v.price_uah}" placeholder="Цена, грн"><input data-stock type="number" min="0" value="${v.stock}" placeholder="Остаток"><input data-photo value="${esc(v.package_photo_url||'')}" placeholder="URL фото упаковки"></div><input data-atmosphere value="${esc(v.atmospheric_photo_url||'')}" placeholder="URL атмосферного фото"><button data-save-variant>Сохранить вкус</button></div>`).join('')}</div>`).join('');
+      document.querySelectorAll('[data-save-variant]').forEach(button=>button.onclick=async()=>{const box=button.closest('[data-variant]');try{await api('/api/admin/variants/'+box.dataset.variant,{method:'PATCH',body:JSON.stringify({product_id:box.dataset.product,name_ru:box.querySelector('[data-name]').value,name_ua:box.querySelector('[data-name]').value,price_uah:Number(box.querySelector('[data-price]').value),stock:Number(box.querySelector('[data-stock]').value),package_photo_url:box.querySelector('[data-photo]').value||null,atmospheric_photo_url:box.querySelector('[data-atmosphere]').value||null})});status('Вкус сохранён');await load()}catch(error){status(error.message,true)}});
+    }
+    async function load(){try{const [catalog,orders,analytics]=await Promise.all([api('/api/admin/catalog'),api('/api/admin/orders'),api('/api/admin/analytics')]);renderCatalog(catalog.data);$('#orders').textContent=JSON.stringify(orders.data,null,2);$('#analytics').textContent=JSON.stringify(analytics.data,null,2);status('Данные обновлены')}catch(error){status(error.message,true)}}
+    $('#refresh').onclick=load;
+    $('#category-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/admin/categories',{method:'POST',body:JSON.stringify(formObject(e.target))});status('Категория создана');e.target.reset();await load()}catch(error){status(error.message,true)}};
+    $('#product-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/admin/products',{method:'POST',body:JSON.stringify(formObject(e.target))});status('Товар создан');e.target.reset();await load()}catch(error){status(error.message,true)}};
+    $('#settings-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/admin/settings/prepayment',{method:'PUT',body:JSON.stringify(formObject(e.target))});status('Правила предоплаты сохранены')}catch(error){status(error.message,true)}};
+  </script>
+</body>
+</html>
