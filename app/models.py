@@ -69,7 +69,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(40), default="awaiting_payment", index=True)
     payment_status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
     stock_released: Mapped[bool] = mapped_column(Boolean, default=False)
-    shipment_status: Mapped[str] = mapped_column(String(80), default="not_created")
+    shipment_status: Mapped[str] = mapped_column(String(80), default="manual")
     ttn: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

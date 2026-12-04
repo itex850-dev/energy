@@ -24,6 +24,10 @@ class OrderCreate(BaseModel):
     payment_mode: Literal["partial", "full"] = "partial"
 
 
+class ManualPaymentSubmit(BaseModel):
+    comment: str = Field(default="", max_length=500)
+
+
 class ProductCreate(BaseModel):
     category_id: str
     name_ru: str

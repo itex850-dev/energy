@@ -1,19 +1,15 @@
-import json
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
 from .db import SessionLocal
-from .bot import notify
-from .models import Category, Order, OrderItem, Payment, Product, Shipment, Setting, Variant
-from .schemas import CategoryCreate, OrderCreate, ProductCreate, SettingsUpdate, VariantCreate
-from .services.liqpay import LiqPay
-from .services.novaposhta import NovaPoshta
+from .bot import notify, notify_admins
+from .models import Category, Order, OrderItem, Payment, Product, Setting, Variant
+from .schemas import CategoryCreate, ManualPaymentSubmit, OrderCreate, ProductCreate, SettingsUpdate, VariantCreate
 from .services.pricing import prepayment_minor
 from .services.telegram_auth import validate_init_data
 
@@ -109,7 +105,7 @@ async def create_order(payload: OrderCreate, request: Request, session: AsyncSes
 async def my_orders(request: Request, session: AsyncSession = Depends(db_session)):
     user_id = await telegram_user(request)
     rows = (await session.scalars(select(Order).where(Order.telegram_user_id == user_id).order_by(Order.created_at.desc()))).all()
-    return {"data": [{"number": row.number, "total_uah": row.total_minor // 100, "prepaid_uah": row.prepaid_minor // 100, "payment_status": row.payment_status, "status": row.status, "ttn": row.ttn, "shipment_status": row.shipment_status} for row in rows]}
+    return {"data": [{"number": row.number, "total_uah": row.total_minor // 100, "prepaid_uah": row.prepaid_minor // 100, "payment_status": row.payment_status, "status": row.status, "ttn": None, "shipment_status": "Ручная доставка"} for row in rows]}
 
 
 @router.post("/orders/{order_id}/payment")
@@ -118,51 +114,30 @@ async def payment(order_id: str, request: Request, session: AsyncSession = Depen
     order = await session.get(Order, order_id)
     if not order or order.telegram_user_id != user_id:
         raise HTTPException(404, "Заказ не найден")
-    liqpay = LiqPay(settings.liqpay_public_key, settings.liqpay_private_key, settings.liqpay_currency)
-    payload = liqpay.checkout(order.number, order.prepaid_minor, f"LIT ENERGY {order.number}", f"{settings.webapp_url}?payment=done", f"{settings.public_url}/api/webhooks/liqpay")
-    session.add(Payment(order_id=order.id, provider="liqpay", provider_order_id=order.number, amount_minor=order.prepaid_minor))
+    existing = await session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.provider == "manual").order_by(Payment.created_at.desc()))
+    if not existing:
+        session.add(Payment(order_id=order.id, provider="manual", provider_order_id=order.number, amount_minor=order.prepaid_minor))
     await session.commit()
-    return {"data": payload}
+    return {"data": {"method": "manual", "order_number": order.number, "amount_uah": order.prepaid_minor // 100, "bank": settings.manual_payment_bank, "recipient": settings.manual_payment_recipient, "details": settings.manual_payment_details, "note": settings.manual_payment_note}}
 
 
-@router.post("/webhooks/liqpay")
-async def liqpay_webhook(data: str = Form(default=None), signature: str = Form(default=None), session: AsyncSession = Depends(db_session)):
-    if not data or not signature:
-        raise HTTPException(400, "Нужны data и signature")
-    payload = LiqPay(settings.liqpay_public_key, settings.liqpay_private_key, settings.liqpay_currency).verify_callback(data, signature)
-    order = await session.scalar(select(Order).where(Order.number == str(payload.get("order_id"))))
-    if not order:
-        return JSONResponse({"ok": True})
-    status = str(payload.get("status", ""))
-    payment_row = await session.scalar(select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc()))
-    if payment_row:
-        payment_row.status = status
-        payment_row.raw_payload = payload
-    if status in {"success", "sandbox"}:
-        order.payment_status = "paid"
-        order.status = "paid"
-    elif status in {"failure", "error", "reversed"}:
-        order.payment_status = "failed"
-        order.status = "payment_failed"
-        if not order.stock_released:
-            items = (await session.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
-            for item in items:
-                variant = await session.get(Variant, item.variant_id)
-                if variant:
-                    variant.stock += item.quantity
-            order.stock_released = True
+@router.post("/orders/{order_id}/payment/submit")
+async def submit_manual_payment(order_id: str, payload: ManualPaymentSubmit, request: Request, session: AsyncSession = Depends(db_session)):
+    user_id = await telegram_user(request)
+    order = await session.get(Order, order_id)
+    if not order or order.telegram_user_id != user_id:
+        raise HTTPException(404, "Заказ не найден")
+    payment_row = await session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.provider == "manual").order_by(Payment.created_at.desc()))
+    if not payment_row:
+        payment_row = Payment(order_id=order.id, provider="manual", provider_order_id=order.number, amount_minor=order.prepaid_minor)
+        session.add(payment_row)
+    payment_row.status = "submitted"
+    payment_row.raw_payload = {"comment": payload.comment}
+    order.payment_status = "review"
+    order.status = "payment_review"
     await session.commit()
-    if status in {"success", "sandbox"} and settings.nova_poshta_api_key and order.city_ref and order.warehouse_ref and not order.ttn:
-        try:
-            order.ttn = await NovaPoshta(settings).create_shipment(order)
-            order.shipment_status = "Создана накладная"
-            order.status = "shipping"
-            session.add(Shipment(order_id=order.id, tracking_number=order.ttn, status=order.shipment_status))
-            await session.commit()
-            await notify(order.telegram_user_id, f"Оплата заказа {order.number} подтверждена. ТТН: {order.ttn}")
-        except Exception:
-            await notify(order.telegram_user_id, f"Оплата заказа {order.number} подтверждена. ТТН будет создана после проверки данных доставки.")
-    return JSONResponse({"ok": True})
+    await notify_admins(settings, f"Новая оплата на проверку: {order.number}, сумма {order.prepaid_minor // 100} грн. Открой админку.")
+    return {"data": {"status": order.status, "message": "Данные об оплате отправлены. Ожидайте подтверждения."}}
 
 
 @router.get("/admin/catalog", dependencies=[Depends(admin_guard)])
@@ -233,49 +208,54 @@ async def admin_update_variant(variant_id: str, payload: VariantCreate, session:
 @router.get("/admin/orders", dependencies=[Depends(admin_guard)])
 async def admin_orders(session: AsyncSession = Depends(db_session)):
     rows = (await session.scalars(select(Order).order_by(Order.created_at.desc()))).all()
-    return {"data": [{"id": row.id, "number": row.number, "customer": f"{row.first_name} {row.last_name}", "total_uah": row.total_minor // 100, "prepaid_uah": row.prepaid_minor // 100, "payment_status": row.payment_status, "status": row.status, "ttn": row.ttn, "shipment_status": row.shipment_status} for row in rows]}
+    data = []
+    for row in rows:
+        payment_row = await session.scalar(select(Payment).where(Payment.order_id == row.id).order_by(Payment.created_at.desc()))
+        comment = (payment_row.raw_payload or {}).get("comment", "") if payment_row else ""
+        data.append({"id": row.id, "number": row.number, "customer": f"{row.first_name} {row.last_name}", "phone": row.phone, "city": row.city, "warehouse": row.warehouse, "total_uah": row.total_minor // 100, "prepaid_uah": row.prepaid_minor // 100, "payment_status": row.payment_status, "status": row.status, "payment_comment": comment, "ttn": None, "shipment_status": "Ручная доставка"})
+    return {"data": data}
 
 
-@router.post("/admin/orders/{order_id}/create-shipment", dependencies=[Depends(admin_guard)])
-async def create_shipment(order_id: str, session: AsyncSession = Depends(db_session)):
+async def release_order_stock(order: Order, session: AsyncSession) -> None:
+    if order.stock_released:
+        return
+    items = (await session.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
+    for item in items:
+        variant = await session.get(Variant, item.variant_id)
+        if variant:
+            variant.stock += item.quantity
+    order.stock_released = True
+
+
+@router.post("/admin/orders/{order_id}/mark-paid", dependencies=[Depends(admin_guard)])
+async def mark_paid(order_id: str, session: AsyncSession = Depends(db_session)):
     order = await session.get(Order, order_id)
     if not order:
         raise HTTPException(404, "Заказ не найден")
-    if order.payment_status != "paid":
-        raise HTTPException(409, "Сначала подтвердите оплату")
-    if not order.city_ref or not order.warehouse_ref:
-        raise HTTPException(400, "Для Nova Poshta нужны city_ref и warehouse_ref")
-    ttn = await NovaPoshta(settings).create_shipment(order)
-    shipment = await session.scalar(select(Shipment).where(Shipment.order_id == order.id))
-    if not shipment:
-        shipment = Shipment(order_id=order.id)
-        session.add(shipment)
-    shipment.tracking_number = ttn
-    shipment.status = "Создана накладная"
-    order.ttn = ttn
-    order.shipment_status = "Создана накладная"
-    order.status = "shipping"
+    payment_row = await session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.provider == "manual").order_by(Payment.created_at.desc()))
+    if payment_row:
+        payment_row.status = "paid"
+    order.payment_status = "paid"
+    order.status = "paid"
     await session.commit()
-    await notify(order.telegram_user_id, f"Заказ {order.number} отправлен. ТТН: {ttn}")
-    return {"data": {"number": order.number, "ttn": ttn, "status": order.shipment_status}}
+    await notify(order.telegram_user_id, f"Оплата заказа {order.number} подтверждена. Мы свяжемся с вами по доставке.")
+    return {"data": {"number": order.number, "status": order.status}}
 
 
-@router.post("/webhooks/novaposhta")
-async def novaposhta_webhook(payload: dict, session: AsyncSession = Depends(db_session)):
-    ttn = str(payload.get("ttn") or payload.get("DocumentNumber") or "")
-    if not ttn:
-        raise HTTPException(400, "Не указан номер ТТН")
-    shipment = await session.scalar(select(Shipment).where(Shipment.tracking_number == ttn))
-    if not shipment:
-        return {"ok": True}
-    status = str(payload.get("status") or payload.get("Status") or "")
-    shipment.status = status or shipment.status
-    shipment.raw_payload = payload
-    order = await session.get(Order, shipment.order_id)
-    if order:
-        order.shipment_status = shipment.status
+@router.post("/admin/orders/{order_id}/reject-payment", dependencies=[Depends(admin_guard)])
+async def reject_payment(order_id: str, session: AsyncSession = Depends(db_session)):
+    order = await session.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "Заказ не найден")
+    payment_row = await session.scalar(select(Payment).where(Payment.order_id == order.id, Payment.provider == "manual").order_by(Payment.created_at.desc()))
+    if payment_row:
+        payment_row.status = "rejected"
+    order.payment_status = "rejected"
+    order.status = "payment_rejected"
+    await release_order_stock(order, session)
     await session.commit()
-    return {"ok": True}
+    await notify(order.telegram_user_id, f"Оплату заказа {order.number} не удалось подтвердить. Если это ошибка, свяжитесь с менеджером.")
+    return {"data": {"number": order.number, "status": order.status}}
 
 
 @router.get("/admin/analytics", dependencies=[Depends(admin_guard)])

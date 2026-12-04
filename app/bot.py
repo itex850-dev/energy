@@ -25,6 +25,11 @@ async def notify(chat_id: int, text: str) -> None:
         await _bot.send_message(chat_id, text)
 
 
+async def notify_admins(settings: Settings, text: str) -> None:
+    for admin_id in settings.admin_id_set:
+        await notify(admin_id, text)
+
+
 def shop_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть магазин", web_app=WebAppInfo(url=url))]])
 

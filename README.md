@@ -1,19 +1,17 @@
 # LIT ENERGY Shop — Python WebApp + Bot
 
-Готовый каркас магазина: FastAPI API, aiogram 3 bot, SQLite/PostgreSQL, Telegram Mini App, LiqPay checkout, Nova Poshta API2.0, остатки, варианты, предоплата, заказы, админка и фоновый трекинг ТТН.
+Готовый магазин: FastAPI API, aiogram 3 bot, SQLite/PostgreSQL, Telegram Mini App, ручная проверка оплаты, остатки, варианты, предоплата, заказы и админка.
 
 ## Структура
 
 ```text
 app/
   main.py                 # FastAPI + фоновые задачи + запуск aiogram
-  api.py                  # каталог, корзина, заказы, LiqPay, админка
+  api.py                  # каталог, корзина, заказы, ручная оплата, админка
   bot.py                  # /start, /support, /orders
   models.py               # categories/products/variants/orders/payments/shipments
   db.py                   # SQLAlchemy async + стартовый ассортимент
   services/pricing.py     # правила предоплаты
-  services/liqpay.py      # подпись checkout и callback
-  services/novaposhta.py  # создание ТТН и tracking
 webapp/index.html         # Telegram WebApp
 admin/index.html          # минимальная админ-панель
 ```
@@ -34,20 +32,16 @@ Railway: Build Command `pip install -r requirements.txt`, Start Command `uvicorn
 
 ## Variables
 
-Заполни `.env`: `BOT_TOKEN`, `WEBAPP_URL` с HTTPS, `PUBLIC_URL`, `ADMIN_TOKEN`, `ADMIN_IDS`, LiqPay `public/private_key`, Nova Poshta API key и refs отправителя. Один Telegram bot token должен использовать только один процесс polling; при масштабировании переводи бота на webhook.
+Заполни `.env`: `BOT_TOKEN`, `WEBAPP_URL` с HTTPS, `PUBLIC_URL`, `ADMIN_TOKEN`, `ADMIN_IDS` и `MANUAL_PAYMENT_*`. Один Telegram bot token должен использовать только один процесс polling.
 
-## Платежи
+## Оплата и доставка
 
-Заказ резервирует остатки, рассчитывает предоплату 150/300/500 грн по сумме и создаёт LiqPay Checkout. Callback `/api/webhooks/liqpay` проверяет подпись и переводит заказ в `paid`. Для полной оплаты Mini App отправляет сумму 100%; для частичной — рассчитанную предоплату.
-
-## Доставка
-
-После оплаты администратор вызывает `POST /api/admin/orders/{id}/create-shipment`. Адаптер создаёт ContactPerson и InternetDocument в Nova Poshta, сохраняет ТТН и уведомляет клиента. Фоновый poller вызывает `TrackingDocument/getStatusDocuments` и обновляет статус.
+Заказ резервирует остатки и рассчитывает предоплату 150/300/500 грн по сумме. После создания заказа клиент видит реквизиты из `MANUAL_PAYMENT_*`, переводит деньги и нажимает «Я оплатил». Администратор вручную проверяет перевод в `/admin/` и нажимает «Подтвердить оплату» или «Отклонить». Запросов к LiqPay и Новой почте нет; данные города и адреса сохраняются в заказе для ручной связи с клиентом.
 
 ## Админка
 
-Открой `/admin/`, введи `ADMIN_TOKEN`. API: `/api/admin/catalog`, `/api/admin/orders`, `/api/admin/analytics`, `/api/admin/products`, `/api/admin/variants`, `/api/admin/settings/prepayment`.
+Открой `/admin/`, введи `ADMIN_TOKEN`. API: `/api/admin/catalog`, `/api/admin/orders`, `/api/admin/orders/{id}/mark-paid`, `/api/admin/orders/{id}/reject-payment`, `/api/admin/analytics`, `/api/admin/products`, `/api/admin/variants`, `/api/admin/settings/prepayment`.
 
 Стартовые товары: Lit energy 290 грн, Доширак 180 грн, чипсы Lit energy 310 грн, Gorilla Energy 229 грн. Остатки и фотографии редактируются через API админки; фото можно загрузить через `/api/admin/upload`.
 
-`POST /api/admin/orders/{id}/create-shipment` создаёт ТТН вручную из админки, а callback LiqPay пытается создать её автоматически после успешной оплаты, если заполнены `city_ref`, `warehouse_ref` и refs отправителя Nova Poshta.
+При отклонении ручной оплаты зарезервированный остаток автоматически возвращается на склад.
