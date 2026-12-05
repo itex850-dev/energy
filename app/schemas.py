@@ -21,7 +21,7 @@ class Customer(BaseModel):
 class OrderCreate(BaseModel):
     items: list[CartLine] = Field(min_length=1)
     customer: Customer
-    payment_mode: Literal["partial", "full"] = "partial"
+    payment_mode: Literal["contact", "partial", "full"] = "contact"
 
 
 class ManualPaymentSubmit(BaseModel):

@@ -70,7 +70,7 @@ async def calculate(payload: OrderCreate, session: AsyncSession = Depends(db_ses
         unit = price_for(product, variant)
         total += unit * item.quantity
         lines.append({"variant_id": variant.id, "name": f"{product.name_ru} · {variant.name_ru}", "quantity": item.quantity, "unit_price_uah": unit // 100})
-    prepaid = await prepayment_minor(session, total)
+    prepaid = 0 if payload.payment_mode == "contact" else await prepayment_minor(session, total)
     return {"data": {"items": lines, "total_uah": total // 100, "prepaid_uah": (total if payload.payment_mode == "full" else prepaid) // 100, "payment_mode": payload.payment_mode}}
 
 
@@ -89,16 +89,17 @@ async def create_order(payload: OrderCreate, request: Request, session: AsyncSes
         unit = price_for(product, variant)
         selected.append((item, product, variant, unit))
         total += unit * item.quantity
-    prepaid = total if payload.payment_mode == "full" else await prepayment_minor(session, total)
+    prepaid = 0 if payload.payment_mode == "contact" else (total if payload.payment_mode == "full" else await prepayment_minor(session, total))
     number = f"LE-{uuid4().hex[:8].upper()}"
-    order = Order(number=number, telegram_user_id=user_id, first_name=payload.customer.first_name, last_name=payload.customer.last_name, phone=payload.customer.phone, city=payload.customer.city, city_ref=payload.customer.city_ref, warehouse=payload.customer.warehouse, warehouse_ref=payload.customer.warehouse_ref, total_minor=total, prepaid_minor=prepaid, payment_mode=payload.payment_mode)
+    order = Order(number=number, telegram_user_id=user_id, first_name=payload.customer.first_name, last_name=payload.customer.last_name, phone=payload.customer.phone, city=payload.customer.city, city_ref=payload.customer.city_ref, warehouse=payload.customer.warehouse, warehouse_ref=payload.customer.warehouse_ref, total_minor=total, prepaid_minor=prepaid, payment_mode=payload.payment_mode, status="new" if payload.payment_mode == "contact" else "awaiting_payment", payment_status="not_required" if payload.payment_mode == "contact" else "pending")
     session.add(order)
     await session.flush()
     for item, product, variant, unit in selected:
         variant.stock -= item.quantity
         session.add(OrderItem(order_id=order.id, variant_id=variant.id, product_name=product.name_ru, variant_name=variant.name_ru, unit_price_minor=unit, quantity=item.quantity))
     await session.commit()
-    return {"data": {"id": order.id, "number": order.number, "total_uah": total // 100, "prepaid_uah": prepaid // 100, "status": order.status}}
+    await notify_admins(settings, f"Новый заказ {order.number}: {total // 100} грн. Клиент свяжется с продавцом в чате.")
+    return {"data": {"id": order.id, "number": order.number, "total_uah": total // 100, "prepaid_uah": prepaid // 100, "status": order.status, "support_username": settings.support_username}}
 
 
 @router.get("/orders")
