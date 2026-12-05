@@ -4,7 +4,8 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
   "aiogram>=3.25,<4",
-  "fastapi>=0.115,<1",
+  "fastapi==0.165.1",
+  "opentelemetry-api==1.45.3",
   "uvicorn[standard]>=0.34,<1",
   "sqlalchemy[asyncio]>=2.0,<3",
   "aiosqlite>=0.20,<1",
